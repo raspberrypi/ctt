@@ -22,6 +22,18 @@ def _load_template(platform_mod: object) -> dict:
         return json.load(f)
 
 
+# Algorithms that only exist on the pisp platform; dropped when converting to vc4.
+_PISP_ONLY_ALGORITHMS = ('rpi.cac', 'rpi.hdr', 'rpi.nn.awb')
+
+
+def _template_metering_modes(json_template: dict, channel: int) -> dict:
+    """Return the template's AGC metering modes for a channel (flat or per-channel layout)."""
+    agc = json_template['rpi.agc']
+    if 'channels' in agc:
+        return agc['channels'][channel]['metering_modes']
+    return agc['metering_modes']
+
+
 def interp_2d(in_ls: np.ndarray, src_w: int, src_h: int, dst_w: int, dst_h: int) -> np.ndarray:
     return zoom(in_ls, (dst_h / src_h, dst_w / src_w), order=1)
 
@@ -50,28 +62,34 @@ def convert_target(in_json: dict, target: str) -> dict:
         out_ls = interp_2d(in_ls, src_w, src_h, dst_w, dst_h)
         alsc['luminance_lut'] = np.round(out_ls.flatten(), 3).tolist()
 
+    # Denoise is platform specific and is not derived from calibration images, so
+    # take the target's default block in place of the source platform's one.
+    src_denoise, dst_denoise = ('rpi.denoise', 'rpi.sdn') if target == 'vc4' else ('rpi.sdn', 'rpi.denoise')
     for i, algo in enumerate(in_json['algorithms']):
-        if 'rpi.sdn' in algo:
-            in_json['algorithms'][i] = {
-                'rpi.denoise': json_template['rpi.sdn'] if target == 'vc4' else json_template['rpi.denoise']
-            }
+        if src_denoise in algo:
+            in_json['algorithms'][i] = {dst_denoise: json_template[dst_denoise]}
             break
 
-    agc = next(algo for algo in in_json['algorithms'] if 'rpi.agc' in algo)['rpi.agc']
-    if 'channels' in agc:
-        for i, channel in enumerate(agc['channels']):
-            target_agc_metering = json_template['rpi.agc']['channels'][i]['metering_modes']
-            for mode, v in channel['metering_modes'].items():
-                v['weights'] = target_agc_metering[mode]['weights']
-    else:
-        for mode, v in agc['metering_modes'].items():
-            target_agc_metering = json_template['rpi.agc']['channels'][0]['metering_modes']
+    agc_algo = next(algo for algo in in_json['algorithms'] if 'rpi.agc' in algo)
+    if target == 'vc4' and 'channels' in agc_algo['rpi.agc']:
+        # vc4 tunings carry a single, flat AGC configuration: keep the first
+        # (normal) channel and drop the rest.
+        agc_algo['rpi.agc'] = {k: v for k, v in agc_algo['rpi.agc']['channels'][0].items() if k != 'comment'}
+    agc = agc_algo['rpi.agc']
+    # The metering weights depend on the platform's statistics grid.
+    for i, channel in enumerate(agc.get('channels', [agc])):
+        target_agc_metering = _template_metering_modes(json_template, i)
+        for mode, v in channel['metering_modes'].items():
             v['weights'] = target_agc_metering[mode]['weights']
 
     if target == 'pisp':
         for i, algo in enumerate(in_json['algorithms']):
             if list(algo.keys())[0] == 'rpi.hdr':
                 in_json['algorithms'][i] = {'rpi.hdr': json_template['rpi.hdr']}
+    else:
+        in_json['algorithms'] = [
+            algo for algo in in_json['algorithms'] if not any(key in _PISP_ONLY_ALGORITHMS for key in algo)
+        ]
 
     return in_json
 

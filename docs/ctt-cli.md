@@ -69,7 +69,12 @@ python3 -m ctt -i <image_dir> -o <output_dir> -t pisp --template my_base.json
 
 ### Convert between VC4 and PiSP
 
-Interpolates ALSC grids, swaps denoise/AGC/HDR blocks:
+Interpolates the ALSC grids, swaps the denoise block (`rpi.denoise` <-> `rpi.sdn`)
+and the AGC metering weights for the target's defaults, and leaves the calibrated
+values (black level, lux, noise, GEQ, AWB, CCM) untouched. Converting to VC4 also
+flattens a multi-channel AGC to its first channel and drops the PiSP-only
+`rpi.cac`, `rpi.hdr` and `rpi.nn.awb` blocks. Converting to PiSP does not add
+those blocks; run a calibration for the PiSP target to get them.
 
 ```bash
 python3 -m ctt --convert -t pisp input_vc4.json output_pisp.json

@@ -255,6 +255,49 @@ class TestConvertTarget:
         assert result_min >= original_min - 0.001
         assert result_max <= original_max + 0.001
 
+    def test_pisp_to_vc4_alsc_table_size(self):
+        result = convert_target(_make_pisp_json(), 'vc4')
+        alsc = next(a for a in result['algorithms'] if 'rpi.alsc' in a)['rpi.alsc']
+        # VC4 grid is 16x12 = 192
+        assert len(alsc['calibrations_Cr'][0]['table']) == 16 * 12
+        assert len(alsc['calibrations_Cb'][0]['table']) == 16 * 12
+        assert len(alsc['luminance_lut']) == 16 * 12
+
+    def test_pisp_to_vc4_agc_flattened_to_first_channel(self):
+        pisp_json = _make_pisp_json()
+        agc_in = next(a for a in pisp_json['algorithms'] if 'rpi.agc' in a)['rpi.agc']
+        agc_in['channels'][0]['comment'] = 'Channel 0 is normal AGC'
+        agc_in['channels'].append(
+            {
+                'metering_modes': {'centre-weighted': {'weights': [2] * 225}},
+                'exposure_modes': {'normal': {'shutter': [200], 'gain': [2.0]}},
+                'constraint_modes': {'normal': []},
+            }
+        )
+        result = convert_target(pisp_json, 'vc4')
+        agc = next(a for a in result['algorithms'] if 'rpi.agc' in a)['rpi.agc']
+        assert 'channels' not in agc
+        assert 'comment' not in agc
+        assert agc['exposure_modes'] == {'normal': {'shutter': [100], 'gain': [1.0]}}
+        # Metering weights come from the VC4 template (15 elements)
+        for mode in ('centre-weighted', 'spot', 'matrix'):
+            assert len(agc['metering_modes'][mode]['weights']) == 15
+
+    def test_pisp_to_vc4_denoise_becomes_sdn(self):
+        result = convert_target(_make_pisp_json(), 'vc4')
+        algos = {k: v for a in result['algorithms'] for k, v in a.items()}
+        assert 'rpi.denoise' not in algos
+        assert 'rpi.sdn' in algos
+
+    def test_pisp_to_vc4_drops_pisp_only_algorithms(self):
+        pisp_json = _make_pisp_json()
+        pisp_json['algorithms'] += [{'rpi.cac': {'strength': 1.0}}, {'rpi.nn.awb': {'bayes': 1}}]
+        result = convert_target(pisp_json, 'vc4')
+        algo_keys = [k for a in result['algorithms'] for k in a]
+        assert not {'rpi.cac', 'rpi.hdr', 'rpi.nn.awb'} & set(algo_keys)
+        # Calibrated, platform-independent blocks pass through untouched
+        assert 'rpi.ccm' in algo_keys
+
 
 class TestConvertV2:
     def test_vc4_to_pisp_produces_valid_json(self):
@@ -262,6 +305,12 @@ class TestConvertV2:
         result_str = convert_v2(vc4_json, 'pisp')
         parsed = json.loads(result_str)
         assert parsed['target'] == 'pisp'
+        assert parsed['version'] == 2.0
+
+    def test_pisp_to_vc4_produces_valid_json(self):
+        result_str = convert_v2(_make_pisp_json(), 'vc4')
+        parsed = json.loads(result_str)
+        assert parsed['target'] == 'bcm2835'
         assert parsed['version'] == 2.0
 
     def test_same_target_no_conversion(self):
